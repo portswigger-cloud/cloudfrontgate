@@ -1,6 +1,7 @@
 name: cloudfrontgate
 id: 'ari:cloud:compass:ca53ac44-e1d5-4f18-9b78-0cfa4ea53aa9:component/5a457f06-865e-415d-9c51-e5e2eff545dd/55196207-6fb0-4ad8-9411-612ae762a401'
 slug: cloudfrontgate
+description: 'A Traefik middleware plugin that validates incoming requests against Amazon Cloudfront''s IP ranges, ensuring services are only accessed through Amazon Cloudfront''s proxy.'
 configVersion: 1
 typeId: LIBRARY
 ownerId: 'ari:cloud:identity::team/793aa195-1b2d-44e4-8fd5-6aa1f3c273e9'
