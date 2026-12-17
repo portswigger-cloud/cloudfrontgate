@@ -128,6 +128,9 @@ type ipstore struct {
 
 	mu              sync.Mutex
 	refreshInterval time.Duration
+	// wake tells run that the interval was shortened, so it does not sit out
+	// a wait computed from the old, longer interval.
+	wake chan struct{}
 
 	atomic.Value // []net.IPNet
 }
@@ -140,6 +143,7 @@ func newIPStore(cfURL string, refreshInterval time.Duration) *ipstore {
 		minBackoff:      initialRetryBackoff,
 		maxBackoff:      maxRetryBackoff,
 		refreshInterval: refreshInterval,
+		wake:            make(chan struct{}, 1),
 	}
 
 	fallback, err := parseCIDRs(fallbackCIDRs)
@@ -159,12 +163,19 @@ func (ips *ipstore) interval() time.Duration {
 }
 
 // lowerRefreshInterval makes the store honor the shortest interval any
-// middleware instance asked for. It takes effect after the current wait.
+// middleware instance has asked for since the process started. It wakes the
+// refresh loop so the new interval applies at once. The interval never rises
+// again: Traefik does not tell a plugin when a middleware instance is removed.
 func (ips *ipstore) lowerRefreshInterval(d time.Duration) {
 	ips.mu.Lock()
 	defer ips.mu.Unlock()
-	if d < ips.refreshInterval {
-		ips.refreshInterval = d
+	if d >= ips.refreshInterval {
+		return
+	}
+	ips.refreshInterval = d
+	select {
+	case ips.wake <- struct{}{}:
+	default: // a wake-up is already pending
 	}
 }
 
@@ -193,6 +204,8 @@ func (ips *ipstore) run(ctx context.Context) {
 		case <-ctx.Done():
 			timer.Stop()
 			return
+		case <-ips.wake:
+			timer.Stop()
 		case <-timer.C:
 		}
 	}
@@ -269,7 +282,14 @@ type CFResponse struct {
 	RegionalEdgeIPList []string `json:"CLOUDFRONT_REGIONAL_EDGE_IP_LIST"` //nolint:tagliatelle
 }
 
+// parseResponse requires both lists. A response missing one of them would
+// otherwise replace the stored list and reject that list's ranges until the
+// next successful refresh.
 func parseResponse(resp CFResponse) ([]net.IPNet, error) {
+	if len(resp.GlobalIPList) == 0 || len(resp.RegionalEdgeIPList) == 0 {
+		return nil, fmt.Errorf("incomplete CloudFront API response: %d global and %d regional edge ranges",
+			len(resp.GlobalIPList), len(resp.RegionalEdgeIPList))
+	}
 	globalIPList, err := parseCIDRs(resp.GlobalIPList)
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse CLOUDFRONT_GLOBAL_IP_LIST CIDRs: %w", err)

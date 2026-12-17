@@ -135,9 +135,27 @@ func TestIPStoreUpdate(t *testing.T) {
 			expectedError: true,
 		},
 		{
+			name:          "Missing regional edge list keeps current list",
+			status:        http.StatusOK,
+			body:          `{"CLOUDFRONT_GLOBAL_IP_LIST": ["120.52.22.96/27"]}`,
+			expectedError: true,
+		},
+		{
+			name:          "Missing global list keeps current list",
+			status:        http.StatusOK,
+			body:          `{"CLOUDFRONT_REGIONAL_EDGE_IP_LIST": ["13.113.196.64/26"]}`,
+			expectedError: true,
+		},
+		{
+			name:          "One empty list keeps current list",
+			status:        http.StatusOK,
+			body:          `{"CLOUDFRONT_GLOBAL_IP_LIST": ["120.52.22.96/27"], "CLOUDFRONT_REGIONAL_EDGE_IP_LIST": []}`,
+			expectedError: true,
+		},
+		{
 			name:          "Invalid CIDR keeps current list",
 			status:        http.StatusOK,
-			body:          `{"CLOUDFRONT_GLOBAL_IP_LIST": ["not-a-cidr"], "CLOUDFRONT_REGIONAL_EDGE_IP_LIST": []}`,
+			body:          `{"CLOUDFRONT_GLOBAL_IP_LIST": ["not-a-cidr"], "CLOUDFRONT_REGIONAL_EDGE_IP_LIST": ["13.113.196.64/26"]}`,
 			expectedError: true,
 		},
 		{
@@ -250,6 +268,36 @@ func TestIPStoreRunRefreshesPeriodically(t *testing.T) {
 
 	if got := calls.Load(); got < 3 {
 		t.Fatalf("expected repeated refreshes, got %d calls", got)
+	}
+}
+
+// TestLowerRefreshIntervalWakesLoop checks that a shorter interval applies at
+// once instead of after the wait computed from the old, longer interval.
+func TestLowerRefreshIntervalWakesLoop(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		_, _ = w.Write([]byte(validResponse))
+	}))
+	t.Cleanup(server.Close)
+
+	ips := newIPStore(server.URL, time.Hour)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go ips.run(ctx)
+
+	deadline := time.Now().Add(time.Second)
+	for calls.Load() < 1 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("expected the initial fetch, got %d calls", calls.Load())
+	}
+
+	ips.lowerRefreshInterval(20 * time.Millisecond)
+	time.Sleep(150 * time.Millisecond)
+	if got := calls.Load(); got < 3 {
+		t.Fatalf("expected the shorter interval to apply immediately, got %d calls", got)
 	}
 }
 

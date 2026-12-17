@@ -22,13 +22,28 @@ for every router that uses it, on every configuration rebuild, and drops the
 router if building fails, so a slow CloudFront API must not be able to fail it.
 
 - One IP list is shared by every middleware instance in the Traefik process.
-- The list starts from a built-in snapshot of the CloudFront ranges
+- The list starts from a built-in, dated snapshot of the CloudFront ranges
   (`fallback_cidrs.go`), so only CloudFront traffic is admitted from the start.
 - A single background loop fetches the live list immediately, then every
-  `refreshInterval` (the shortest one configured wins). A failed fetch keeps the
-  current list and retries with exponential backoff up to 5 minutes. An empty or
-  invalid response never replaces the list.
+  `refreshInterval`. A failed fetch keeps the current list and retries with
+  exponential backoff up to 5 minutes. A response that is invalid or is missing
+  either the global or the regional edge list never replaces the list.
+- The shortest `refreshInterval` configured since Traefik started wins and
+  applies immediately. It does not rise again until Traefik restarts, because a
+  plugin is not told when a middleware is removed.
 - `allowedIPs` apply only to the middleware instance that configures them.
+
+#### Trust window of the snapshot
+
+The snapshot is trusted only until the first successful fetch after Traefik
+starts. Until then, ranges AWS added after the snapshot date get `403` and ranges
+AWS retired are still admitted. After that, only the live list is used; during a
+CloudFront API outage the last successfully fetched list is kept. Regenerate the
+snapshot before every release:
+
+```bash
+make update-fallback   # needs curl and jq
+```
 
 ## Configuration
 
