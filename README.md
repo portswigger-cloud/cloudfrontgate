@@ -15,6 +15,21 @@ A Traefik middleware plugin that validates incoming requests against Amazon Clou
 - Automatic periodic updates of Amazon CloudFront IP ranges
 - Allow additional IP addresses or CIDR ranges
 
+### How the IP ranges are loaded
+
+Creating the middleware never makes a network call. Traefik builds a middleware
+for every router that uses it, on every configuration rebuild, and drops the
+router if building fails, so a slow CloudFront API must not be able to fail it.
+
+- One IP list is shared by every middleware instance in the Traefik process.
+- The list starts from a built-in snapshot of the CloudFront ranges
+  (`fallback_cidrs.go`), so only CloudFront traffic is admitted from the start.
+- A single background loop fetches the live list immediately, then every
+  `refreshInterval` (the shortest one configured wins). A failed fetch keeps the
+  current list and retries with exponential backoff up to 5 minutes. An empty or
+  invalid response never replaces the list.
+- `allowedIPs` apply only to the middleware instance that configures them.
+
 ## Configuration
 
 ### Static Configuration
