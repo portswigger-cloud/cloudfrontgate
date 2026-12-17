@@ -1,14 +1,41 @@
 #!/usr/bin/env bash
 # Regenerates fallback_cidrs.go from the live CloudFront IP feed.
+#
+# The committed snapshot decides which source IPs Traefik admits before its first
+# successful refresh, so it is replaced only after the candidate passes the same
+# checks as the plugin: gofmt, and the package's own tests that parse every range
+# with the runtime parser.
 set -euo pipefail
 
-feed_url="https://d7uri8nf7uskq.cloudfront.net/tools/list-cloudfront-ips"
-out="$(dirname "$0")/../fallback_cidrs.go"
+feed_url="${CLOUDFRONT_FEED_URL:-https://d7uri8nf7uskq.cloudfront.net/tools/list-cloudfront-ips}"
+repo="$(cd "$(dirname "$0")/.." && pwd)"
+out="$repo/fallback_cidrs.go"
 
-json="$(curl -sSf --max-time 30 "$feed_url")"
-# Refuse a partial feed rather than writing a snapshot that drops ranges.
-echo "$json" | jq -e '(.CLOUDFRONT_GLOBAL_IP_LIST | length > 0) and (.CLOUDFRONT_REGIONAL_EDGE_IP_LIST | length > 0)' >/dev/null
+fail() {
+  echo "update-fallback: $*" >&2
+  exit 1
+}
 
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+
+curl -sSf --max-time 30 -o "$work/feed.json" "$feed_url" || fail "could not download $feed_url"
+
+# Use only the two lists the plugin reads, and require both to be non-empty
+# arrays of strings.
+jq -e '
+  [.CLOUDFRONT_GLOBAL_IP_LIST, .CLOUDFRONT_REGIONAL_EDGE_IP_LIST]
+  | all(type == "array" and length > 0 and all(type == "string"))
+' "$work/feed.json" >/dev/null || fail "feed is missing or has an invalid CLOUDFRONT_GLOBAL_IP_LIST or CLOUDFRONT_REGIONAL_EDGE_IP_LIST"
+
+jq -r '.CLOUDFRONT_GLOBAL_IP_LIST[], .CLOUDFRONT_REGIONAL_EDGE_IP_LIST[]' "$work/feed.json" |
+  sort -u >"$work/ranges.txt"
+
+# Build the candidate in a copy of the package so a bad feed never touches the
+# committed snapshot.
+mkdir "$work/pkg"
+cp "$repo"/*.go "$repo/go.mod" "$work/pkg/"
+candidate="$work/pkg/fallback_cidrs.go"
 {
   cat <<EOF
 package cloudfrontgate
@@ -25,12 +52,17 @@ package cloudfrontgate
 // Regenerate it with \`make update-fallback\` before every release.
 var fallbackCIDRs = []string{ //nolint:gochecknoglobals // read-only data
 EOF
-  echo "$json" | jq -r 'map(.[]) | .[]' | sort -u | sed 's/.*/\t"&",/'
+  while IFS= read -r cidr; do
+    printf '\t"%s",\n' "$cidr"
+  done <"$work/ranges.txt"
   echo "}"
-} > "$out.tmp"
-mv "$out.tmp" "$out"
-if [ -n "$(gofmt -l "$out")" ]; then
-  echo "update-fallback: $out is not gofmt-formatted" >&2
-  exit 1
-fi
-echo "update-fallback: wrote $(grep -c '^	"' "$out") ranges to $out"
+} >"$candidate"
+
+unformatted="$(gofmt -l "$candidate")" || fail "candidate does not parse as Go"
+[ -z "$unformatted" ] || fail "candidate is not gofmt-formatted"
+
+(cd "$work/pkg" && go test -count=1 -run 'TestFallbackCIDRsParse|TestNewIPStoreStartsFromFallback' . >"$work/test.log" 2>&1) ||
+  { cat "$work/test.log" >&2; fail "candidate ranges failed the plugin's own validation"; }
+
+mv "$candidate" "$out"
+echo "update-fallback: wrote $(wc -l <"$work/ranges.txt" | tr -d ' ') ranges to $out"
