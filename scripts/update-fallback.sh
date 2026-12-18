@@ -5,6 +5,11 @@
 # successful refresh, so it is replaced only after the candidate passes the same
 # checks as the plugin: gofmt, and the package's own tests that parse every range
 # with the runtime parser.
+#
+# Feed entries become Go source, so each one is checked as a whole before any code
+# is generated. An entry may contain only address characters and a prefix length.
+# An entry with a newline, quote or backslash is rejected, not split or inserted
+# into the generated code. scripts/test-update-fallback.sh covers these cases.
 set -euo pipefail
 
 feed_url="${CLOUDFRONT_FEED_URL:-https://d7uri8nf7uskq.cloudfront.net/tools/list-cloudfront-ips}"
@@ -21,14 +26,20 @@ trap 'rm -rf "$work"' EXIT
 
 curl -sSf --max-time 30 -o "$work/feed.json" "$feed_url" || fail "could not download $feed_url"
 
-# Use only the two lists the plugin reads, and require both to be non-empty
-# arrays of strings.
+# Use only the two lists the plugin reads. Both must be non-empty arrays, and
+# every entry must be a single address/prefix string. \A and \z anchor the whole
+# string: with ^ and $, an entry ending in a newline would still match.
 jq -e '
   [.CLOUDFRONT_GLOBAL_IP_LIST, .CLOUDFRONT_REGIONAL_EDGE_IP_LIST]
-  | all(type == "array" and length > 0 and all(type == "string"))
-' "$work/feed.json" >/dev/null || fail "feed is missing or has an invalid CLOUDFRONT_GLOBAL_IP_LIST or CLOUDFRONT_REGIONAL_EDGE_IP_LIST"
+  | all(
+      type == "array" and length > 0
+      and all(type == "string" and test("\\A[0-9A-Fa-f.:]+/[0-9]{1,3}\\z"))
+    )
+' "$work/feed.json" >/dev/null || fail "feed is missing CLOUDFRONT_GLOBAL_IP_LIST or CLOUDFRONT_REGIONAL_EDGE_IP_LIST, or has an entry that is not a single address/prefix"
 
-jq -r '.CLOUDFRONT_GLOBAL_IP_LIST[], .CLOUDFRONT_REGIONAL_EDGE_IP_LIST[]' "$work/feed.json" |
+# Each line is a JSON-quoted string, which is also a valid Go string literal for
+# the characters allowed above.
+jq -r '.CLOUDFRONT_GLOBAL_IP_LIST[], .CLOUDFRONT_REGIONAL_EDGE_IP_LIST[] | @json' "$work/feed.json" |
   sort -u >"$work/ranges.txt"
 
 # Build the candidate in a copy of the package so a bad feed never touches the
@@ -52,8 +63,8 @@ package cloudfrontgate
 // Regenerate it with \`make update-fallback\` before every release.
 var fallbackCIDRs = []string{ //nolint:gochecknoglobals // read-only data
 EOF
-  while IFS= read -r cidr; do
-    printf '\t"%s",\n' "$cidr"
+  while IFS= read -r quoted; do
+    printf '\t%s,\n' "$quoted"
   done <"$work/ranges.txt"
   echo "}"
 } >"$candidate"

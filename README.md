@@ -45,6 +45,10 @@ snapshot before every release:
 make update-fallback   # needs curl and jq
 ```
 
+The generator rejects the whole feed if either list is missing or empty, or if
+any entry is not a single address/prefix that the plugin's parser accepts.
+`make test-update-fallback` (part of the default `make`) checks this offline.
+
 ## Configuration
 
 ### Static Configuration
