@@ -1,4 +1,4 @@
-.PHONY: lint test vendor clean
+.PHONY: lint test vendor clean update-fallback
 
 export GO111MODULE=on
 
@@ -15,3 +15,6 @@ vendor:
 
 clean:
 	rm -rf ./vendor
+
+update-fallback:
+	./scripts/update-fallback.sh
